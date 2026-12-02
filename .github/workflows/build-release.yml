@@ -1,0 +1,66 @@
+name: Build & Sign OpenEUICC Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. 拉取 OpenEUICC 源碼（含 submodules）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 2. 拉取 CommunityKey 倉庫
+        uses: actions/checkout@v4
+        with:
+          repository: LSOIVNE/CommunityKey
+          path: CommunityKey
+
+      - name: 3. 設定 JDK 17 環境
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: 4. 編譯特權版 Release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease
+
+      - name: 5. 使用 CommunityKey.jks 簽名並整理發布檔案
+        run: |
+          BUILD_TOOLS=$(ls -d ${ANDROID_HOME}/build-tools/* | sort -V | tail -n 1)
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+
+          # 對齊 APK
+          "$BUILD_TOOLS/zipalign" -p -f -v 4 "$APK_PATH" app-aligned.apk
+
+          # 簽名（省略 --ks-key-alias 自動選取唯一金鑰）
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "CommunityKey/CommunityKey.jks" \
+            --ks-pass "pass:CommunityKey" \
+            --key-pass "pass:CommunityKey" \
+            --out "OpenEUICC-release-signed.apk" \
+            app-aligned.apk
+
+          # 驗證簽名並列印指紋供核對
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "OpenEUICC-release-signed.apk"
+
+          # 整理發布檔案（APK + 根目錄權限白名單 XML）
+          mkdir -p release_assets
+          cp OpenEUICC-release-signed.apk release_assets/
+          cp privapp_whitelist_im.angry.openeuicc.xml release_assets/
+
+      - name: 6. 自動發布至 GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: OpenEUICC Release #${{ github.run_number }}
+          files: release_assets/*
